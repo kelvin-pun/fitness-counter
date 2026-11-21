@@ -57,7 +57,7 @@ html, body {
   max-width: 460px;
   min-height: 100dvh;
   margin: 0 auto;
-  padding: max(10px, env(safe-area-inset-top)) 14px 0;
+  padding: max(10px, env(safe-area-inset-top)) 14px max(18px, env(safe-area-inset-bottom));
   gap: 10px;
 }
 
@@ -689,6 +689,10 @@ input[type="range"]::-moz-range-thumb {
   gap: 7px;
 }
 
+.saved-presets-panel.editing .saved-presets-grid {
+  grid-template-columns: 1fr;
+}
+
 .saved-preset-card {
   position: relative;
   display: flex;
@@ -705,8 +709,16 @@ input[type="range"]::-moz-range-thumb {
   min-width: 0;
 }
 
+.saved-presets-panel.editing .saved-preset-card {
+  cursor: default;
+}
+
 .saved-preset-card:active {
   transform: scale(0.97);
+}
+
+.saved-presets-panel.editing .saved-preset-card:active {
+  transform: none;
 }
 
 .saved-preset-card.active {
@@ -751,7 +763,7 @@ input[type="range"]::-moz-range-thumb {
 .preset-card-actions {
   display: none;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -760,18 +772,33 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .preset-mini-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   border: 1px solid var(--border-subtle);
-  background: rgba(9, 13, 22, 0.7);
+  background: rgba(9, 13, 22, 0.75);
   color: var(--text-primary);
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-weight: 800;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: transform 0.1s ease, opacity 0.15s ease;
+}
+
+.preset-mini-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.preset-mini-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.preset-mini-btn.move {
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .preset-mini-btn.overwrite {
@@ -806,18 +833,12 @@ input[type="range"]::-moz-range-thumb {
   color: var(--text-muted);
 }
 
-/* 6. TIMER ACTION BUTTONS (STICKY BOTTOM) */
+/* 6. TIMER ACTION BUTTONS */
 .controls-row {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 10px;
   flex-shrink: 0;
-  margin-top: auto;
-  padding: 8px 0 max(12px, env(safe-area-inset-bottom));
-  background: linear-gradient(to top, var(--bg-deep) 78%, rgba(9, 13, 22, 0));
 }
 
 .btn-main {

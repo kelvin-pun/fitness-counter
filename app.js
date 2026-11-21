@@ -680,6 +680,18 @@ function deletePreset(presetId) {
   }
 }
 
+function movePreset(index, direction) {
+  if (timerState.isRunning) return;
+  const targetIndex = index + direction;
+  if (targetIndex < 0 || targetIndex >= savedPresets.length) return;
+
+  const moved = savedPresets[index];
+  savedPresets[index] = savedPresets[targetIndex];
+  savedPresets[targetIndex] = moved;
+  persistSavedPresets();
+  renderSavedPresets();
+}
+
 function applyPreset(preset) {
   if (timerState.isRunning) return;
 
@@ -716,7 +728,7 @@ function renderSavedPresets() {
     return;
   }
 
-  savedPresets.forEach((preset) => {
+  savedPresets.forEach((preset, index) => {
     const card = document.createElement('div');
     card.className = 'saved-preset-card';
     card.setAttribute('role', 'button');
@@ -741,6 +753,30 @@ function renderSavedPresets() {
     const actions = document.createElement('div');
     actions.className = 'preset-card-actions';
 
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'preset-mini-btn move';
+    upBtn.title = `Move "${preset.name}" up`;
+    upBtn.setAttribute('aria-label', `Move ${preset.name} up`);
+    upBtn.textContent = '↑';
+    upBtn.disabled = index === 0;
+    upBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      movePreset(index, -1);
+    });
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'preset-mini-btn move';
+    downBtn.title = `Move "${preset.name}" down`;
+    downBtn.setAttribute('aria-label', `Move ${preset.name} down`);
+    downBtn.textContent = '↓';
+    downBtn.disabled = index === savedPresets.length - 1;
+    downBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      movePreset(index, 1);
+    });
+
     const overwriteBtn = document.createElement('button');
     overwriteBtn.type = 'button';
     overwriteBtn.className = 'preset-mini-btn overwrite';
@@ -763,6 +799,8 @@ function renderSavedPresets() {
       deletePreset(preset.id);
     });
 
+    actions.appendChild(upBtn);
+    actions.appendChild(downBtn);
     actions.appendChild(overwriteBtn);
     actions.appendChild(delBtn);
 

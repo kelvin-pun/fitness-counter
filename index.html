@@ -180,7 +180,18 @@
       </div>
     </section>
 
-    <!-- 5. SAVED PRESETS PANEL (6+ PERSISTENT SLOTS) -->
+    <!-- 5. PRIMARY TIMER CONTROLS -->
+    <section class="controls-row">
+      <button type="button" class="btn-main" id="startStopBtn">
+        <span id="startStopIcon">▶</span>
+        <span id="startStopText">Start Timer</span>
+      </button>
+      <button type="button" class="btn-reset" id="resetBtn" aria-label="Reset Timer" title="Reset Timer">
+        ↺
+      </button>
+    </section>
+
+    <!-- 6. SAVED PRESETS PANEL (6+ PERSISTENT SLOTS) -->
     <section class="config-panel saved-presets-panel" id="savedPresetsPanel" aria-label="Saved Workout Presets">
       <div class="saved-presets-header">
         <div class="saved-presets-title">
@@ -205,20 +216,9 @@
       <div class="saved-presets-grid" id="savedPresetsGrid"></div>
 
       <div class="saved-presets-edit-footer hidden" id="editPresetsFooter">
-        <span class="edit-hint">Tap ↻ to overwrite with current timer, or ✕ to delete</span>
+        <span class="edit-hint">↑↓ reorder • ↻ overwrite • ✕ delete</span>
         <button type="button" class="preset-hdr-btn subtle" id="resetDefaultPresetsBtn">Defaults</button>
       </div>
-    </section>
-
-    <!-- 6. PRIMARY TIMER CONTROLS (STICKY BOTTOM) -->
-    <section class="controls-row">
-      <button type="button" class="btn-main" id="startStopBtn">
-        <span id="startStopIcon">▶</span>
-        <span id="startStopText">Start Timer</span>
-      </button>
-      <button type="button" class="btn-reset" id="resetBtn" aria-label="Reset Timer" title="Reset Timer">
-        ↺
-      </button>
     </section>
   </main>
 
