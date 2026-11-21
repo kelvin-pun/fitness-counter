@@ -2,11 +2,12 @@
  * ============================================================================
  * FITNESS COUNTER & ENDURANCE TIMER
  * Supports:
- * 1. 1-Minute Splits (Work / Off) with Customizable Loops (1-5, Continuous)
- *    and Customizable Rounds per Loop (1-8), Default: 2 Loops x 5 Rounds
+ * 1. Independent Work (30s–60s) & Rest (0s–60s) Intervals with Customizable
+ *    Loops (1-5, Continuous) and Rounds per Loop (1-8), Default: 2 × 5
  * 2. 1-Minute Rest Break between Loops
  * 3. Long Section Countdown (1 to 15 min, 8-min default)
- * 4. High-Output Synthesizer Beeps & Fanfare (MAX / HIGH / MED)
+ * 4. Persistent User-Saved Presets (6+ entries via localStorage)
+ * 5. High-Output Synthesizer Beeps & Fanfare (MAX / HIGH / MED)
  * ============================================================================
  */
 
@@ -55,13 +56,18 @@ class BeepAudioEngine {
     }
   }
 
-  cycleGainMode() {
-    this.gainIndex = (this.gainIndex + 1) % this.gainModes.length;
+  setGainIndex(idx) {
+    const clamped = Math.max(0, Math.min(this.gainModes.length - 1, parseInt(idx, 10) || 0));
+    this.gainIndex = clamped;
     const mode = this.gainModes[this.gainIndex];
     if (this.ctx && this.masterGain) {
       this.masterGain.gain.setValueAtTime(mode.value, this.ctx.currentTime);
     }
     return mode.label;
+  }
+
+  cycleGainMode() {
+    return this.setGainIndex((this.gainIndex + 1) % this.gainModes.length);
   }
 
   playHarmonicTone(freq, startTime, duration, primaryType = 'square', subType = 'sawtooth') {
@@ -178,26 +184,44 @@ document.addEventListener('visibilitychange', () => {
 
 /**
  * ============================================================================
- * 3. TIMER STATE & DOM ELEMENTS
+ * 3. CONSTANTS, STORAGE KEYS & TIMER STATE
  * ============================================================================
  */
-const TOTAL_CYCLE_SECONDS = 60;
+const WORK_MIN_SECONDS = 30;
+const WORK_MAX_SECONDS = 60;
+const REST_MIN_SECONDS = 0;
+const REST_MAX_SECONDS = 60;
+const LONG_MIN_MINUTES = 1;
+const LONG_MAX_MINUTES = 15;
 const PREP_DURATION_SECONDS = 3;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 98;
 const BREAK_BETWEEN_LOOPS_SECONDS = 60; // 1 minute break between loops
+
+const PRESETS_STORAGE_KEY = 'fitness_counter_presets_v1';
+const LAST_STATE_STORAGE_KEY = 'fitness_counter_last_state_v1';
+const MAX_PRESETS = 12;
+
+const DEFAULT_PRESETS = [
+  { id: 'def-1', name: 'HIIT 45/15', mode: 'intervals', work: 45, rest: 15, loops: 2, rounds: 5 },
+  { id: 'def-2', name: 'Classic 40/20', mode: 'intervals', work: 40, rest: 20, loops: 2, rounds: 5 },
+  { id: 'def-3', name: 'Equal 30/30', mode: 'intervals', work: 30, rest: 30, loops: 3, rounds: 4 },
+  { id: 'def-4', name: 'Sprint 50/10', mode: 'intervals', work: 50, rest: 10, loops: 2, rounds: 6 },
+  { id: 'def-5', name: '1m Continuous', mode: 'intervals', work: 60, rest: 0, loops: 2, rounds: 5 },
+  { id: 'def-6', name: 'Long 8 min', mode: 'longSection', longMinutes: 8 }
+];
 
 const timerState = {
   mode: 'intervals', // 'intervals' | 'longSection'
   isRunning: false,
 
-  // Intervals settings (Default: 2 Loops x 5 Rounds)
+  // Intervals settings (Work: 30-60s, Rest: 0-60s, Default: 2 Loops x 5 Rounds)
   sectionASeconds: 45,
   sectionBSeconds: 15,
   targetLoops: 2,           // 1..5, or 0 = continuous
   roundsPerLoop: 5,         // 1..8
   currentLoop: 1,           // 1..targetLoops
   currentRoundInLoop: 1,    // 1..roundsPerLoop
-  currentPhase: 'A',        // 'PREP' | 'A' | 'B' | 'REST'
+  currentPhase: 'A',        // 'A' | 'B' | 'REST'
   isPrepPhase: false,
   prepElapsedMs: 0,
   elapsedInPhaseMs: 0,
@@ -211,6 +235,10 @@ const timerState = {
   rafId: null,
   lastWarnSecondFired: null
 };
+
+let savedPresets = [];
+let isEditingPresets = false;
+let feedbackTimeoutId = null;
 
 // Mode switch tabs
 const tabIntervals = document.getElementById('tabIntervals');
@@ -226,15 +254,16 @@ const timeDisplay = document.getElementById('timeDisplay');
 const cycleSubDisplay = document.getElementById('cycleSubDisplay');
 const cycleSubLeft = document.getElementById('cycleSubLeft');
 const cycleSubRight = document.getElementById('cycleSubRight');
-const roundCountDisplay = document.getElementById('roundCountDisplay');
 
-// Intervals controls
-const splitSlider = document.getElementById('splitSlider');
+// Independent Work & Rest controls
+const workSlider = document.getElementById('workSlider');
+const restSlider = document.getElementById('restSlider');
 const secALabel = document.getElementById('secALabel');
 const secBLabel = document.getElementById('secBLabel');
-const stepMinusBtn = document.getElementById('stepMinusBtn');
-const stepPlusBtn = document.getElementById('stepPlusBtn');
-const presetChips = document.querySelectorAll('.preset-chip[data-split]');
+const workMinusBtn = document.getElementById('workMinusBtn');
+const workPlusBtn = document.getElementById('workPlusBtn');
+const restMinusBtn = document.getElementById('restMinusBtn');
+const restPlusBtn = document.getElementById('restPlusBtn');
 
 // Loops and Rounds selectors
 const loopsValueDisplay = document.getElementById('loopsValueDisplay');
@@ -250,6 +279,20 @@ const longMinusBtn = document.getElementById('longMinusBtn');
 const longPlusBtn = document.getElementById('longPlusBtn');
 const longChips = document.querySelectorAll('.long-chip');
 
+// Saved Presets controls
+const savedPresetsPanel = document.getElementById('savedPresetsPanel');
+const presetCountBadge = document.getElementById('presetCountBadge');
+const editPresetsBtn = document.getElementById('editPresetsBtn');
+const openSavePresetBtn = document.getElementById('openSavePresetBtn');
+const savePresetForm = document.getElementById('savePresetForm');
+const presetNameInput = document.getElementById('presetNameInput');
+const confirmSavePresetBtn = document.getElementById('confirmSavePresetBtn');
+const cancelSavePresetBtn = document.getElementById('cancelSavePresetBtn');
+const presetFeedback = document.getElementById('presetFeedback');
+const savedPresetsGrid = document.getElementById('savedPresetsGrid');
+const editPresetsFooter = document.getElementById('editPresetsFooter');
+const resetDefaultPresetsBtn = document.getElementById('resetDefaultPresetsBtn');
+
 // Main buttons
 const startStopBtn = document.getElementById('startStopBtn');
 const startStopIcon = document.getElementById('startStopIcon');
@@ -263,7 +306,107 @@ const beepGainLabel = document.getElementById('beepGainLabel');
 
 /**
  * ============================================================================
- * 4. UI VISUAL HELPERS
+ * 4. PERSISTENCE HELPERS (localStorage)
+ * ============================================================================
+ */
+function clampInt(val, min, max, fallback) {
+  const n = parseInt(val, 10);
+  if (Number.isNaN(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizePreset(raw, index = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mode = raw.mode === 'longSection' ? 'longSection' : 'intervals';
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `preset-${Date.now()}-${index}`;
+
+  if (mode === 'longSection') {
+    const longMinutes = clampInt(raw.longMinutes, LONG_MIN_MINUTES, LONG_MAX_MINUTES, 8);
+    const name = typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name.trim().slice(0, 24)
+      : `Long ${longMinutes}m`;
+    return { id, name, mode: 'longSection', longMinutes };
+  }
+
+  const work = clampInt(raw.work, WORK_MIN_SECONDS, WORK_MAX_SECONDS, 45);
+  const rest = clampInt(raw.rest, REST_MIN_SECONDS, REST_MAX_SECONDS, 15);
+  const loops = clampInt(raw.loops, 0, 5, 2);
+  const rounds = clampInt(raw.rounds, 1, 8, 5);
+  const loopTag = loops === 0 ? '∞' : String(loops);
+  const name = typeof raw.name === 'string' && raw.name.trim()
+    ? raw.name.trim().slice(0, 24)
+    : `${work}/${rest} • ${loopTag}×${rounds}`;
+
+  return { id, name, mode: 'intervals', work, rest, loops, rounds };
+}
+
+function loadSavedPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .map((item, idx) => sanitizePreset(item, idx))
+          .filter(Boolean)
+          .slice(0, MAX_PRESETS);
+        return cleaned;
+      }
+    }
+  } catch (err) {
+    // Fallback to defaults if storage unavailable or corrupt
+  }
+  return DEFAULT_PRESETS.map((p) => ({ ...p }));
+}
+
+function persistSavedPresets() {
+  try {
+    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(savedPresets));
+  } catch (err) {
+    // Ignore quota/private mode errors gracefully
+  }
+}
+
+function saveLastState() {
+  try {
+    const payload = {
+      mode: timerState.mode,
+      sectionASeconds: timerState.sectionASeconds,
+      sectionBSeconds: timerState.sectionBSeconds,
+      targetLoops: timerState.targetLoops,
+      roundsPerLoop: timerState.roundsPerLoop,
+      longMinutes: timerState.longMinutes,
+      gainIndex: beepEngine.gainIndex
+    };
+    localStorage.setItem(LAST_STATE_STORAGE_KEY, JSON.stringify(payload));
+  } catch (err) {
+    // Ignore storage errors
+  }
+}
+
+function loadLastState() {
+  try {
+    const raw = localStorage.getItem(LAST_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      mode: parsed.mode === 'longSection' ? 'longSection' : 'intervals',
+      sectionASeconds: clampInt(parsed.sectionASeconds, WORK_MIN_SECONDS, WORK_MAX_SECONDS, 45),
+      sectionBSeconds: clampInt(parsed.sectionBSeconds, REST_MIN_SECONDS, REST_MAX_SECONDS, 15),
+      targetLoops: clampInt(parsed.targetLoops, 0, 5, 2),
+      roundsPerLoop: clampInt(parsed.roundsPerLoop, 1, 8, 5),
+      longMinutes: clampInt(parsed.longMinutes, LONG_MIN_MINUTES, LONG_MAX_MINUTES, 8),
+      gainIndex: clampInt(parsed.gainIndex, 0, 2, 0)
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
+ * ============================================================================
+ * 5. UI VISUAL & CONFIG HELPERS
  * ============================================================================
  */
 function triggerVisualFlash() {
@@ -278,63 +421,106 @@ function triggerCountdownDigitsPulse() {
   timeDisplay.classList.add('countdown-warn');
 }
 
+function formatSecShort(sec) {
+  return sec === 60 ? '1m' : `${sec}s`;
+}
+
+function formatTotalTime(totalSeconds) {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  if (secs === 0) return `${mins}m`;
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
+function updateLoopChipsUI() {
+  loopChips.forEach((chip) => {
+    chip.classList.toggle('active', parseInt(chip.dataset.loop, 10) === timerState.targetLoops);
+  });
+}
+
+function updateRoundChipsUI() {
+  roundChips.forEach((chip) => {
+    chip.classList.toggle('active', parseInt(chip.dataset.round, 10) === timerState.roundsPerLoop);
+  });
+}
+
 function updateLoopSummaryText() {
   const loops = timerState.targetLoops;
   const rnds = timerState.roundsPerLoop;
+  const work = timerState.sectionASeconds;
+  const rest = timerState.sectionBSeconds;
 
   loopsValueDisplay.textContent = loops === 0 ? '∞' : String(loops);
   roundsValueDisplay.textContent = String(rnds);
 
+  const restLabel = rest === 0 ? 'no rest' : `${formatSecShort(rest)} rest`;
+  const roundDuration = work + rest;
+
   if (loops === 0) {
-    loopSummaryText.textContent = `Continuous: ${rnds} rounds of ${timerState.sectionASeconds}s on / ${timerState.sectionBSeconds}s off with 1m rest between loops`;
+    loopSummaryText.textContent = `Continuous: ${rnds} rounds (${formatSecShort(work)} work / ${restLabel}) + 1m break between loops`;
   } else if (loops === 1) {
-    loopSummaryText.textContent = `1 loop × ${rnds} rounds (${rnds} mins total, finishes after round ${rnds})`;
+    const totalSec = rnds * roundDuration;
+    loopSummaryText.textContent = `1 loop × ${rnds} rounds (${formatSecShort(work)}/${formatSecShort(rest)}) • Total ${formatTotalTime(totalSec)}`;
   } else {
     const totalWorkoutRnds = loops * rnds;
     const totalBreaks = loops - 1;
-    loopSummaryText.textContent = `${loops} loops × ${rnds} rounds (${totalWorkoutRnds} rounds total) with ${totalBreaks} × 1m rest between loops`;
+    const totalSec = (totalWorkoutRnds * roundDuration) + (totalBreaks * BREAK_BETWEEN_LOOPS_SECONDS);
+    loopSummaryText.textContent = `${loops} loops × ${rnds} rounds (${totalWorkoutRnds} total) + ${totalBreaks}×1m break • Total ${formatTotalTime(totalSec)}`;
   }
 }
 
-function updateSplitConfiguration(newSecA) {
-  const clampedA = Math.min(55, Math.max(5, parseInt(newSecA, 10)));
-  const clampedB = TOTAL_CYCLE_SECONDS - clampedA;
+function updateWorkConfiguration(newWorkSec, { persist = true } = {}) {
+  const clampedWork = clampInt(newWorkSec, WORK_MIN_SECONDS, WORK_MAX_SECONDS, 45);
+  timerState.sectionASeconds = clampedWork;
 
-  timerState.sectionASeconds = clampedA;
-  timerState.sectionBSeconds = clampedB;
+  workSlider.value = clampedWork;
+  const pct = ((clampedWork - WORK_MIN_SECONDS) / (WORK_MAX_SECONDS - WORK_MIN_SECONDS)) * 100;
+  workSlider.style.setProperty('--work-pct', `${pct}%`);
 
-  splitSlider.value = clampedA;
-  const pct = ((clampedA - 5) / 50) * 100;
-  splitSlider.style.setProperty('--split-pct', `${pct}%`);
-
-  secALabel.textContent = `${clampedA}s`;
-  secBLabel.textContent = `${clampedB}s`;
-
-  presetChips.forEach(chip => {
-    chip.classList.toggle('active', parseInt(chip.dataset.split, 10) === clampedA);
-  });
+  secALabel.textContent = clampedWork === 60 ? '60s (1m)' : `${clampedWork}s`;
 
   updateLoopSummaryText();
+  renderSavedPresets();
 
   if (!timerState.isRunning && timerState.mode === 'intervals') {
-    timeDisplay.textContent = String(clampedA).padStart(2, '0');
+    timeDisplay.textContent = String(clampedWork).padStart(2, '0');
     ringProgress.style.strokeDashoffset = '0';
   }
+
+  if (persist) saveLastState();
 }
 
-function updateLongConfiguration(newMins) {
-  const clampedMins = Math.min(15, Math.max(1, parseInt(newMins, 10)));
+function updateRestConfiguration(newRestSec, { persist = true } = {}) {
+  const clampedRest = clampInt(newRestSec, REST_MIN_SECONDS, REST_MAX_SECONDS, 15);
+  timerState.sectionBSeconds = clampedRest;
+
+  restSlider.value = clampedRest;
+  const pct = ((clampedRest - REST_MIN_SECONDS) / (REST_MAX_SECONDS - REST_MIN_SECONDS)) * 100;
+  restSlider.style.setProperty('--rest-pct', `${pct}%`);
+
+  secBLabel.textContent = clampedRest === 60 ? '60s (1m)' : `${clampedRest}s`;
+
+  updateLoopSummaryText();
+  renderSavedPresets();
+
+  if (persist) saveLastState();
+}
+
+function updateLongConfiguration(newMins, { persist = true } = {}) {
+  const clampedMins = clampInt(newMins, LONG_MIN_MINUTES, LONG_MAX_MINUTES, 8);
   timerState.longMinutes = clampedMins;
 
   longSlider.value = clampedMins;
-  const pct = ((clampedMins - 1) / 14) * 100;
+  const pct = ((clampedMins - LONG_MIN_MINUTES) / (LONG_MAX_MINUTES - LONG_MIN_MINUTES)) * 100;
   longSlider.style.setProperty('--long-pct', `${pct}%`);
 
   longDurationLabel.textContent = `${clampedMins}m 00s`;
 
-  longChips.forEach(chip => {
+  longChips.forEach((chip) => {
     chip.classList.toggle('active', parseInt(chip.dataset.mins, 10) === clampedMins);
   });
+
+  renderSavedPresets();
 
   if (!timerState.isRunning && timerState.mode === 'longSection') {
     const minsStr = String(clampedMins).padStart(2, '0');
@@ -342,26 +528,265 @@ function updateLongConfiguration(newMins) {
     timeDisplay.classList.add('long-format');
     ringProgress.style.strokeDashoffset = '0';
   }
+
+  if (persist) saveLastState();
 }
 
-function setMode(mode) {
+function setMode(mode, { persist = true } = {}) {
   if (timerState.isRunning) return;
 
-  timerState.mode = mode;
-  tabIntervals.classList.toggle('active', mode === 'intervals');
-  tabLongSection.classList.toggle('active', mode === 'longSection');
+  timerState.mode = mode === 'longSection' ? 'longSection' : 'intervals';
+  tabIntervals.classList.toggle('active', timerState.mode === 'intervals');
+  tabLongSection.classList.toggle('active', timerState.mode === 'longSection');
 
-  intervalsPanel.classList.toggle('hidden', mode !== 'intervals');
-  longSectionPanel.classList.toggle('hidden', mode !== 'longSection');
+  intervalsPanel.classList.toggle('hidden', timerState.mode !== 'intervals');
+  longSectionPanel.classList.toggle('hidden', timerState.mode !== 'longSection');
 
-  startStopBtn.classList.toggle('mode-long', mode === 'longSection');
+  startStopBtn.classList.toggle('mode-long', timerState.mode === 'longSection');
 
-  resetTimer();
+  resetTimer({ persist });
 }
 
 /**
  * ============================================================================
- * 5. RENDER LOGIC
+ * 6. SAVED PRESETS UI & ACTIONS
+ * ============================================================================
+ */
+function buildSuggestedPresetName() {
+  if (timerState.mode === 'longSection') {
+    return `Long ${timerState.longMinutes}m`;
+  }
+  const loopTag = timerState.targetLoops === 0 ? '∞' : String(timerState.targetLoops);
+  return `${timerState.sectionASeconds}/${timerState.sectionBSeconds} • ${loopTag}×${timerState.roundsPerLoop}`;
+}
+
+function formatPresetMeta(preset) {
+  if (preset.mode === 'longSection') {
+    return `Long • ${preset.longMinutes}m`;
+  }
+  const loopTag = preset.loops === 0 ? '∞' : String(preset.loops);
+  return `${preset.work}s/${preset.rest}s • ${loopTag}×${preset.rounds}`;
+}
+
+function isPresetMatchingCurrent(preset) {
+  if (preset.mode !== timerState.mode) return false;
+  if (preset.mode === 'longSection') {
+    return preset.longMinutes === timerState.longMinutes;
+  }
+  return (
+    preset.work === timerState.sectionASeconds &&
+    preset.rest === timerState.sectionBSeconds &&
+    preset.loops === timerState.targetLoops &&
+    preset.rounds === timerState.roundsPerLoop
+  );
+}
+
+function showPresetFeedback(message) {
+  if (feedbackTimeoutId) clearTimeout(feedbackTimeoutId);
+  presetFeedback.textContent = message;
+  presetFeedback.classList.remove('hidden');
+  feedbackTimeoutId = setTimeout(() => {
+    presetFeedback.classList.add('hidden');
+  }, 2400);
+}
+
+function closeSavePresetForm() {
+  savePresetForm.classList.add('hidden');
+  presetNameInput.value = '';
+}
+
+function openSavePresetForm() {
+  if (timerState.isRunning) return;
+  if (savedPresets.length >= MAX_PRESETS) {
+    showPresetFeedback(`Max ${MAX_PRESETS} presets reached — tap Edit to overwrite or delete.`);
+    return;
+  }
+  presetNameInput.value = buildSuggestedPresetName();
+  savePresetForm.classList.remove('hidden');
+  presetNameInput.focus();
+  presetNameInput.select();
+}
+
+function setEditPresetsMode(enabled) {
+  isEditingPresets = Boolean(enabled);
+  savedPresetsPanel.classList.toggle('editing', isEditingPresets);
+  editPresetsBtn.classList.toggle('active', isEditingPresets);
+  editPresetsBtn.textContent = isEditingPresets ? 'Done' : 'Edit';
+  editPresetsFooter.classList.toggle('hidden', !isEditingPresets);
+}
+
+function createCurrentConfigFields() {
+  if (timerState.mode === 'longSection') {
+    return {
+      mode: 'longSection',
+      longMinutes: timerState.longMinutes
+    };
+  }
+  return {
+    mode: 'intervals',
+    work: timerState.sectionASeconds,
+    rest: timerState.sectionBSeconds,
+    loops: timerState.targetLoops,
+    rounds: timerState.roundsPerLoop
+  };
+}
+
+function saveCurrentAsNewPreset() {
+  if (timerState.isRunning) return;
+  if (savedPresets.length >= MAX_PRESETS) {
+    showPresetFeedback(`Max ${MAX_PRESETS} presets reached — delete or overwrite one first.`);
+    return;
+  }
+
+  const rawName = presetNameInput.value.trim();
+  const finalName = (rawName || buildSuggestedPresetName()).slice(0, 24);
+  const newPreset = {
+    id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: finalName,
+    ...createCurrentConfigFields()
+  };
+
+  savedPresets.push(newPreset);
+  persistSavedPresets();
+  closeSavePresetForm();
+  renderSavedPresets();
+  showPresetFeedback(`Saved "${finalName}"`);
+}
+
+function overwritePreset(presetId) {
+  if (timerState.isRunning) return;
+  const idx = savedPresets.findIndex((p) => p.id === presetId);
+  if (idx === -1) return;
+
+  const existing = savedPresets[idx];
+  savedPresets[idx] = {
+    id: existing.id,
+    name: existing.name,
+    ...createCurrentConfigFields()
+  };
+  persistSavedPresets();
+  renderSavedPresets();
+  showPresetFeedback(`Updated "${existing.name}"`);
+}
+
+function deletePreset(presetId) {
+  if (timerState.isRunning) return;
+  const target = savedPresets.find((p) => p.id === presetId);
+  savedPresets = savedPresets.filter((p) => p.id !== presetId);
+  persistSavedPresets();
+  renderSavedPresets();
+  if (target) {
+    showPresetFeedback(`Deleted "${target.name}"`);
+  }
+}
+
+function applyPreset(preset) {
+  if (timerState.isRunning) return;
+
+  if (preset.mode === 'longSection') {
+    timerState.longMinutes = clampInt(preset.longMinutes, LONG_MIN_MINUTES, LONG_MAX_MINUTES, 8);
+    setMode('longSection', { persist: false });
+    updateLongConfiguration(timerState.longMinutes, { persist: true });
+  } else {
+    timerState.sectionASeconds = clampInt(preset.work, WORK_MIN_SECONDS, WORK_MAX_SECONDS, 45);
+    timerState.sectionBSeconds = clampInt(preset.rest, REST_MIN_SECONDS, REST_MAX_SECONDS, 15);
+    timerState.targetLoops = clampInt(preset.loops, 0, 5, 2);
+    timerState.roundsPerLoop = clampInt(preset.rounds, 1, 8, 5);
+    updateLoopChipsUI();
+    updateRoundChipsUI();
+    setMode('intervals', { persist: false });
+    updateWorkConfiguration(timerState.sectionASeconds, { persist: false });
+    updateRestConfiguration(timerState.sectionBSeconds, { persist: true });
+  }
+
+  renderTimerUI();
+  renderSavedPresets();
+  showPresetFeedback(`Loaded "${preset.name}"`);
+}
+
+function renderSavedPresets() {
+  presetCountBadge.textContent = `${savedPresets.length}/${MAX_PRESETS}`;
+  savedPresetsGrid.innerHTML = '';
+
+  if (savedPresets.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'saved-presets-empty';
+    empty.textContent = 'No saved presets yet. Tap "+ Save" to store your current workout.';
+    savedPresetsGrid.appendChild(empty);
+    return;
+  }
+
+  savedPresets.forEach((preset) => {
+    const card = document.createElement('div');
+    card.className = 'saved-preset-card';
+    card.setAttribute('role', 'button');
+    card.setAttribute('tabindex', '0');
+    if (preset.mode === 'longSection') card.classList.add('mode-long');
+    if (isPresetMatchingCurrent(preset)) card.classList.add('active');
+
+    const info = document.createElement('div');
+    info.className = 'preset-card-info';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'preset-card-name';
+    nameEl.textContent = preset.name;
+
+    const metaEl = document.createElement('span');
+    metaEl.className = 'preset-card-meta';
+    metaEl.textContent = formatPresetMeta(preset);
+
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'preset-card-actions';
+
+    const overwriteBtn = document.createElement('button');
+    overwriteBtn.type = 'button';
+    overwriteBtn.className = 'preset-mini-btn overwrite';
+    overwriteBtn.title = `Overwrite "${preset.name}" with current settings`;
+    overwriteBtn.setAttribute('aria-label', `Overwrite ${preset.name}`);
+    overwriteBtn.textContent = '↻';
+    overwriteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      overwritePreset(preset.id);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'preset-mini-btn delete';
+    delBtn.title = `Delete "${preset.name}"`;
+    delBtn.setAttribute('aria-label', `Delete ${preset.name}`);
+    delBtn.textContent = '✕';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deletePreset(preset.id);
+    });
+
+    actions.appendChild(overwriteBtn);
+    actions.appendChild(delBtn);
+
+    card.appendChild(info);
+    card.appendChild(actions);
+
+    card.addEventListener('click', () => {
+      if (isEditingPresets) return;
+      applyPreset(preset);
+    });
+    card.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !isEditingPresets) {
+        e.preventDefault();
+        applyPreset(preset);
+      }
+    });
+
+    savedPresetsGrid.appendChild(card);
+  });
+}
+
+/**
+ * ============================================================================
+ * 7. RENDER LOGIC
  * ============================================================================
  */
 function renderTimerUI() {
@@ -438,21 +863,21 @@ function renderIntervalsUI() {
     return;
   }
 
-  // 3. WORK SECTION A OR SECTION B (OFF)
+  // 3. WORK SECTION (A) OR REST SECTION (B)
   const secAMs = timerState.sectionASeconds * 1000;
   const secBMs = timerState.sectionBSeconds * 1000;
   const inSectionA = timerState.currentPhase === 'A';
 
-  const sectionDurationMs = inSectionA ? secAMs : secBMs;
+  const sectionDurationMs = Math.max(1000, inSectionA ? secAMs : secBMs);
   const sectionRemainingMs = Math.max(0, sectionDurationMs - timerState.elapsedInPhaseMs);
   const secRemainingCeil = Math.max(1, Math.ceil(sectionRemainingMs / 1000));
 
   if (inSectionA) {
     document.body.setAttribute('data-phase', 'sectionA');
-    phaseBadge.textContent = 'SECTION A • WORK';
+    phaseBadge.textContent = timerState.isRunning || timerState.elapsedInPhaseMs > 0 ? 'WORK' : 'READY • WORK';
   } else {
     document.body.setAttribute('data-phase', 'sectionB');
-    phaseBadge.textContent = 'SECTION B • OFF';
+    phaseBadge.textContent = 'REST • RECOVER';
   }
 
   timeDisplay.textContent = String(secRemainingCeil).padStart(2, '0');
@@ -486,7 +911,9 @@ function renderLongSectionUI() {
   const minsLeft = Math.floor(totalSecondsLeft / 60);
   const secsLeft = totalSecondsLeft % 60;
 
-  phaseBadge.textContent = 'LONG SECTION • ENDURANCE';
+  phaseBadge.textContent = timerState.isRunning || timerState.longElapsedMs > 0
+    ? 'LONG SECTION • ENDURANCE'
+    : 'READY • ENDURANCE';
   timeDisplay.textContent = `${String(minsLeft).padStart(2, '0')}:${String(secsLeft).padStart(2, '0')}`;
 
   // Final 3-2-1 pips before long section ends
@@ -506,7 +933,7 @@ function renderLongSectionUI() {
 
 /**
  * ============================================================================
- * 6. TIMER ENGINE LOOP
+ * 8. TIMER ENGINE LOOP
  * ============================================================================
  */
 function timerLoop(now) {
@@ -527,6 +954,35 @@ function timerLoop(now) {
   }
 }
 
+function completeCurrentRound(overflowMs) {
+  timerState.lastWarnSecondFired = null;
+
+  if (timerState.currentRoundInLoop < timerState.roundsPerLoop) {
+    // Next round within the same loop
+    timerState.currentRoundInLoop += 1;
+    timerState.currentPhase = 'A';
+    timerState.elapsedInPhaseMs = overflowMs;
+
+    beepEngine.playStartBeep();
+    triggerVisualFlash();
+  } else {
+    // Finished all rounds of this loop
+    if (timerState.targetLoops > 0 && timerState.currentLoop >= timerState.targetLoops) {
+      pauseTimer();
+      beepEngine.playFinishBeep();
+      triggerVisualFlash();
+      return;
+    }
+
+    // Enter 1-minute break between loops
+    timerState.currentPhase = 'REST';
+    timerState.elapsedInPhaseMs = overflowMs;
+
+    beepEngine.playRestBeep();
+    triggerVisualFlash();
+  }
+}
+
 function handleIntervalsTick(deltaMs) {
   // 1. PREP TICK
   if (timerState.isPrepPhase) {
@@ -543,7 +999,7 @@ function handleIntervalsTick(deltaMs) {
       }
       return;
     } else {
-      // Transition from PREP to LOOP 1 ROUND 1 SECTION A
+      // Transition from PREP to LOOP 1 ROUND 1 WORK
       const overflowMs = timerState.prepElapsedMs - prepTotalMs;
       timerState.isPrepPhase = false;
       timerState.prepElapsedMs = 0;
@@ -563,7 +1019,6 @@ function handleIntervalsTick(deltaMs) {
     const restTotalMs = BREAK_BETWEEN_LOOPS_SECONDS * 1000;
 
     if (timerState.elapsedInPhaseMs >= restTotalMs) {
-      // Break is complete! Start next loop round 1
       const overflowMs = timerState.elapsedInPhaseMs - restTotalMs;
       timerState.currentLoop += 1;
       timerState.currentRoundInLoop = 1;
@@ -577,58 +1032,36 @@ function handleIntervalsTick(deltaMs) {
     return;
   }
 
-  // 3. WORK SECTION A TICK
+  // 3. WORK SECTION (A) TICK
   if (timerState.currentPhase === 'A') {
     timerState.elapsedInPhaseMs += deltaMs;
     const secAMs = timerState.sectionASeconds * 1000;
 
     if (timerState.elapsedInPhaseMs >= secAMs) {
       const overflowMs = timerState.elapsedInPhaseMs - secAMs;
-      timerState.currentPhase = 'B';
-      timerState.elapsedInPhaseMs = overflowMs;
-      timerState.lastWarnSecondFired = null;
+      if (timerState.sectionBSeconds > 0) {
+        timerState.currentPhase = 'B';
+        timerState.elapsedInPhaseMs = overflowMs;
+        timerState.lastWarnSecondFired = null;
 
-      beepEngine.playTransitionBeep();
-      triggerVisualFlash();
+        beepEngine.playTransitionBeep();
+        triggerVisualFlash();
+      } else {
+        // Rest is 0s: skip Section B and advance round/loop immediately
+        completeCurrentRound(overflowMs);
+      }
     }
     return;
   }
 
-  // 4. OFF SECTION B TICK
+  // 4. REST SECTION (B) TICK
   if (timerState.currentPhase === 'B') {
     timerState.elapsedInPhaseMs += deltaMs;
     const secBMs = timerState.sectionBSeconds * 1000;
 
     if (timerState.elapsedInPhaseMs >= secBMs) {
       const overflowMs = timerState.elapsedInPhaseMs - secBMs;
-      timerState.lastWarnSecondFired = null;
-
-      // Finished round in loop
-      if (timerState.currentRoundInLoop < timerState.roundsPerLoop) {
-        // Next round within the same loop
-        timerState.currentRoundInLoop += 1;
-        timerState.currentPhase = 'A';
-        timerState.elapsedInPhaseMs = overflowMs;
-
-        beepEngine.playStartBeep();
-        triggerVisualFlash();
-      } else {
-        // Finished all rounds of this loop!
-        // Check if workout is completely finished (reached targetLoops)
-        if (timerState.targetLoops > 0 && timerState.currentLoop >= timerState.targetLoops) {
-          pauseTimer();
-          beepEngine.playFinishBeep();
-          triggerVisualFlash();
-          return;
-        }
-
-        // Otherwise, enter 1-minute break between loops
-        timerState.currentPhase = 'REST';
-        timerState.elapsedInPhaseMs = overflowMs;
-
-        beepEngine.playRestBeep();
-        triggerVisualFlash();
-      }
+      completeCurrentRound(overflowMs);
     }
   }
 }
@@ -647,12 +1080,14 @@ function handleLongSectionTick(deltaMs) {
 
 /**
  * ============================================================================
- * 7. START / PAUSE / RESET ACTIONS
+ * 9. START / PAUSE / RESET ACTIONS
  * ============================================================================
  */
 function startTimer() {
   beepEngine.unlock();
   requestWakeLock();
+  closeSavePresetForm();
+  setEditPresetsMode(false);
 
   if (timerState.mode === 'intervals') {
     const isFreshStart =
@@ -687,6 +1122,7 @@ function startTimer() {
 
   intervalsPanel.classList.add('locked');
   longSectionPanel.classList.add('locked');
+  savedPresetsPanel.classList.add('locked');
 
   timerState.rafId = requestAnimationFrame(timerLoop);
 }
@@ -701,7 +1137,7 @@ function pauseTimer() {
   startStopText.textContent = 'Resume Timer';
 }
 
-function resetTimer() {
+function resetTimer({ persist = true } = {}) {
   pauseTimer();
 
   // Reset Intervals
@@ -721,59 +1157,68 @@ function resetTimer() {
 
   intervalsPanel.classList.remove('locked');
   longSectionPanel.classList.remove('locked');
+  savedPresetsPanel.classList.remove('locked');
 
   timeDisplay.classList.remove('countdown-warn');
 
   if (timerState.mode === 'intervals') {
     document.body.setAttribute('data-phase', 'sectionA');
     phaseBadge.textContent = 'READY • WORK';
-    updateSplitConfiguration(timerState.sectionASeconds);
+    updateWorkConfiguration(timerState.sectionASeconds, { persist: false });
+    updateRestConfiguration(timerState.sectionBSeconds, { persist: false });
+    renderIntervalsUI();
   } else {
     document.body.setAttribute('data-phase', 'longSection');
     phaseBadge.textContent = 'READY • ENDURANCE';
-    updateLongConfiguration(timerState.longMinutes);
+    updateLongConfiguration(timerState.longMinutes, { persist: false });
+    renderLongSectionUI();
   }
+
+  if (persist) saveLastState();
 }
 
 /**
  * ============================================================================
- * 8. EVENT LISTENERS
+ * 10. EVENT LISTENERS
  * ============================================================================
  */
 // Tabs
 tabIntervals.addEventListener('click', () => setMode('intervals'));
 tabLongSection.addEventListener('click', () => setMode('longSection'));
 
-// Intervals Split Slider & Steppers
-splitSlider.addEventListener('input', (e) => updateSplitConfiguration(e.target.value));
-stepMinusBtn.addEventListener('click', () => updateSplitConfiguration(timerState.sectionASeconds - 5));
-stepPlusBtn.addEventListener('click', () => updateSplitConfiguration(timerState.sectionASeconds + 5));
+// Work Slider & Steppers (30s to 60s)
+workSlider.addEventListener('input', (e) => updateWorkConfiguration(e.target.value));
+workMinusBtn.addEventListener('click', () => updateWorkConfiguration(timerState.sectionASeconds - 5));
+workPlusBtn.addEventListener('click', () => updateWorkConfiguration(timerState.sectionASeconds + 5));
 
-presetChips.forEach(chip => {
-  chip.addEventListener('click', () => updateSplitConfiguration(chip.dataset.split));
-});
+// Rest Slider & Steppers (0s to 60s)
+restSlider.addEventListener('input', (e) => updateRestConfiguration(e.target.value));
+restMinusBtn.addEventListener('click', () => updateRestConfiguration(timerState.sectionBSeconds - 5));
+restPlusBtn.addEventListener('click', () => updateRestConfiguration(timerState.sectionBSeconds + 5));
 
 // Loops Selector: 1, 2, 3, 4, 5, or Continuous (0)
-loopChips.forEach(chip => {
+loopChips.forEach((chip) => {
   chip.addEventListener('click', () => {
     if (timerState.isRunning) return;
-    loopChips.forEach(c => c.classList.remove('active'));
-    chip.classList.add('active');
     timerState.targetLoops = parseInt(chip.dataset.loop, 10);
+    updateLoopChipsUI();
     updateLoopSummaryText();
     renderTimerUI();
+    renderSavedPresets();
+    saveLastState();
   });
 });
 
-// Rounds Selector: 1, 2, 3, 4, 5, 6, 7, 8
-roundChips.forEach(chip => {
+// Rounds Selector: 1..8
+roundChips.forEach((chip) => {
   chip.addEventListener('click', () => {
     if (timerState.isRunning) return;
-    roundChips.forEach(c => c.classList.remove('active'));
-    chip.classList.add('active');
     timerState.roundsPerLoop = parseInt(chip.dataset.round, 10);
+    updateRoundChipsUI();
     updateLoopSummaryText();
     renderTimerUI();
+    renderSavedPresets();
+    saveLastState();
   });
 });
 
@@ -782,8 +1227,36 @@ longSlider.addEventListener('input', (e) => updateLongConfiguration(e.target.val
 longMinusBtn.addEventListener('click', () => updateLongConfiguration(timerState.longMinutes - 1));
 longPlusBtn.addEventListener('click', () => updateLongConfiguration(timerState.longMinutes + 1));
 
-longChips.forEach(chip => {
+longChips.forEach((chip) => {
   chip.addEventListener('click', () => updateLongConfiguration(chip.dataset.mins));
+});
+
+// Saved Presets Controls
+openSavePresetBtn.addEventListener('click', openSavePresetForm);
+cancelSavePresetBtn.addEventListener('click', closeSavePresetForm);
+confirmSavePresetBtn.addEventListener('click', saveCurrentAsNewPreset);
+
+presetNameInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveCurrentAsNewPreset();
+  } else if (e.key === 'Escape') {
+    closeSavePresetForm();
+  }
+});
+
+editPresetsBtn.addEventListener('click', () => {
+  if (timerState.isRunning) return;
+  closeSavePresetForm();
+  setEditPresetsMode(!isEditingPresets);
+});
+
+resetDefaultPresetsBtn.addEventListener('click', () => {
+  if (timerState.isRunning) return;
+  savedPresets = DEFAULT_PRESETS.map((p) => ({ ...p }));
+  persistSavedPresets();
+  renderSavedPresets();
+  showPresetFeedback('Restored 6 default presets');
 });
 
 // Action Buttons
@@ -795,13 +1268,14 @@ startStopBtn.addEventListener('click', () => {
   }
 });
 
-resetBtn.addEventListener('click', resetTimer);
+resetBtn.addEventListener('click', () => resetTimer());
 
 // Beep Loudness
 beepGainBtn.addEventListener('click', () => {
   const newLabel = beepEngine.cycleGainMode();
   beepGainLabel.textContent = newLabel;
   beepEngine.playCountdownPip();
+  saveLastState();
 });
 
 // Test Button
@@ -810,13 +1284,37 @@ testBeepBtn.addEventListener('click', () => {
   triggerVisualFlash();
 });
 
-// Initialize on Load (Default: 2 Loops x 5 Rounds, 45s/15s split, 8m long)
-timerState.targetLoops = 2;
-timerState.roundsPerLoop = 5;
-updateSplitConfiguration(45);
-updateLoopSummaryText();
-updateLongConfiguration(8);
-setMode('intervals');
+/**
+ * ============================================================================
+ * 11. INITIALIZATION & SERVICE WORKER
+ * ============================================================================
+ */
+savedPresets = loadSavedPresets();
+const restored = loadLastState();
+if (restored) {
+  timerState.sectionASeconds = restored.sectionASeconds;
+  timerState.sectionBSeconds = restored.sectionBSeconds;
+  timerState.targetLoops = restored.targetLoops;
+  timerState.roundsPerLoop = restored.roundsPerLoop;
+  timerState.longMinutes = restored.longMinutes;
+  beepGainLabel.textContent = beepEngine.setGainIndex(restored.gainIndex);
+  updateLoopChipsUI();
+  updateRoundChipsUI();
+  updateWorkConfiguration(timerState.sectionASeconds, { persist: false });
+  updateRestConfiguration(timerState.sectionBSeconds, { persist: false });
+  updateLongConfiguration(timerState.longMinutes, { persist: false });
+  setMode(restored.mode, { persist: false });
+} else {
+  timerState.targetLoops = 2;
+  timerState.roundsPerLoop = 5;
+  updateLoopChipsUI();
+  updateRoundChipsUI();
+  updateWorkConfiguration(45, { persist: false });
+  updateRestConfiguration(15, { persist: false });
+  updateLongConfiguration(8, { persist: false });
+  setMode('intervals', { persist: false });
+}
+renderSavedPresets();
 
 // Register Service Worker for Offline iPhone & Home Screen Support
 if ('serviceWorker' in navigator) {
