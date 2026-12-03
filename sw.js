@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fitness-counter-v3';
+const CACHE_NAME = 'fitness-counter-v4';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

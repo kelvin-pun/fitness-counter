@@ -454,17 +454,17 @@ function updateLoopSummaryText() {
   roundsValueDisplay.textContent = String(rnds);
 
   const restLabel = rest === 0 ? 'no rest' : `${formatSecShort(rest)} rest`;
-  const roundDuration = work + rest;
+  const loopDuration = (rnds * work) + (Math.max(0, rnds - 1) * rest);
 
   if (loops === 0) {
     loopSummaryText.textContent = `Continuous: ${rnds} rounds (${formatSecShort(work)} work / ${restLabel}) + 1m break between loops`;
   } else if (loops === 1) {
-    const totalSec = rnds * roundDuration;
+    const totalSec = loopDuration;
     loopSummaryText.textContent = `1 loop × ${rnds} rounds (${formatSecShort(work)}/${formatSecShort(rest)}) • Total ${formatTotalTime(totalSec)}`;
   } else {
     const totalWorkoutRnds = loops * rnds;
     const totalBreaks = loops - 1;
-    const totalSec = (totalWorkoutRnds * roundDuration) + (totalBreaks * BREAK_BETWEEN_LOOPS_SECONDS);
+    const totalSec = (loops * loopDuration) + (totalBreaks * BREAK_BETWEEN_LOOPS_SECONDS);
     loopSummaryText.textContent = `${loops} loops × ${rnds} rounds (${totalWorkoutRnds} total) + ${totalBreaks}×1m break • Total ${formatTotalTime(totalSec)}`;
   }
 }
@@ -1077,7 +1077,8 @@ function handleIntervalsTick(deltaMs) {
 
     if (timerState.elapsedInPhaseMs >= secAMs) {
       const overflowMs = timerState.elapsedInPhaseMs - secAMs;
-      if (timerState.sectionBSeconds > 0) {
+      const hasMoreRoundsInLoop = timerState.currentRoundInLoop < timerState.roundsPerLoop;
+      if (hasMoreRoundsInLoop && timerState.sectionBSeconds > 0) {
         timerState.currentPhase = 'B';
         timerState.elapsedInPhaseMs = overflowMs;
         timerState.lastWarnSecondFired = null;
@@ -1085,7 +1086,8 @@ function handleIntervalsTick(deltaMs) {
         beepEngine.playTransitionBeep();
         triggerVisualFlash();
       } else {
-        // Rest is 0s: skip Section B and advance round/loop immediately
+        // Skip Section B when Rest is 0s or after the final round of a loop
+        // (avoids duplicating the 1m break between loops or trailing rest at finish)
         completeCurrentRound(overflowMs);
       }
     }
